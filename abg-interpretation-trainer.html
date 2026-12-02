@@ -276,6 +276,15 @@
   .ttt tr.now th { color: var(--maroon); }
   .ttt tr.now td:not(.set):not(.maybe) { border-color: var(--border); }
   .row-now, .row-tag { display: block; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--maroon); margin-top: 2px; }
+  /* Clickable and draggable grid */
+  .ttt .cellbtn { all: unset; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; min-height: 53px; border-radius: 9px; cursor: pointer; }
+  .ttt .cellbtn:hover { background: var(--navy-tint); }
+  .ttt td.set .cellbtn:hover { background: transparent; }
+  .ttt .cellbtn:focus-visible { outline: 3px solid var(--maroon); outline-offset: 2px; }
+  .ttt td.drop-target { border: 2px dashed var(--maroon); background: var(--navy-tint); }
+  .dragchip { display: table; margin-top: 4px; padding: 2px 7px; border: 1.5px dashed var(--navy); border-radius: 6px; background: #fff; color: var(--ink); font-size: 0.82rem; font-weight: 800; font-variant-numeric: tabular-nums; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .dragchip:active { cursor: grabbing; }
+  .drag-ghost { position: fixed; z-index: 500; pointer-events: none; padding: 6px 12px; border-radius: 8px; background: var(--navy); color: #fff; font-weight: 800; font-variant-numeric: tabular-nums; box-shadow: 0 6px 16px rgba(8,16,31,.25); transform: translate(-50%, -60%); }
   .ttt-note { margin: 10px 0 0; font-size: 0.93rem; padding-top: 10px; border-top: 1px solid var(--rule); }
   .ttt-note:empty { display: none; }
   @media (max-width: 420px) { .ttt thead td { width: 62px; } .ttt td { height: 50px; } .ttt .cv { font-size: 0.95rem; } .ttt .cr { font-size: 0.68rem; } }
@@ -543,7 +552,7 @@
         <div id="stage"></div>
         <aside class="card ttt-card" aria-labelledby="tttTitle">
           <h2 class="ttt-title" id="tttTitle">Tic-tac-toe grid</h2>
-          <p class="ttt-sub">Each value goes in the column that matches it.</p>
+          <p class="ttt-sub">Each value goes in the column that matches it. Click a square, or drag the value into a column.</p>
           <div id="ttt"></div>
           <p class="ttt-note" id="tttNote"></p>
         </aside>
@@ -1117,16 +1126,38 @@ let grid = { cells: {}, now: null, tags: null, note: '' };
 
 function gridValue(id) { return id === 'ph' ? phStr() : id === 'be' ? fmtBE(current.be) : current[id]; }
 
+/* The radio button a grid square stands for, if it can still be answered. */
+function gridInput(id, col) {
+  return document.querySelector(`#stage input[type="radio"][name="g-${id}"][value="${col}"]:not(:disabled)`) ||
+         document.querySelector(`#stage input[type="radio"][name="${id}"][value="${col}"]:not(:disabled)`);
+}
+function gridPick(id, col) {
+  const inp = gridInput(id, col);
+  if (!inp) return false;
+  inp.checked = true;
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+  const btn = document.querySelector(`#ttt .cellbtn[data-row="${id}"][data-col="${col}"]`);
+  if (btn) btn.focus({ preventScroll: true });
+  return true;
+}
+
 function renderGrid() {
   $('ttt').innerHTML = `<table class="ttt">
     <caption class="vh">Tic-tac-toe grid. Each row is one blood gas value. Its column shows whether that value is acidic, normal, or alkaline.</caption>
     <thead><tr><td></td>${GRID_COLS.map(c => `<th scope="col">${DIR_LABEL[c]}</th>`).join('')}</tr></thead>
     <tbody>${GRID_ROWS.map(([id, label, ranges]) => {
       const cell = grid.cells[id], tag = grid.tags && grid.tags[id], now = grid.now === id;
-      return `<tr class="${now ? 'now' : ''}"><th scope="row">${label}${now ? '<span class="row-now">Now</span>' : ''}${tag ? `<span class="row-tag">${tag}</span>` : ''}</th>${
+      const can = GRID_COLS.some(c => gridInput(id, c));
+      const plain = label.replace(/<[^>]+>/g, '');
+      const chip = can ? `<span class="dragchip" data-drag="${id}" aria-hidden="true" title="Drag into a column">${gridValue(id)}</span>` : '';
+      return `<tr class="${now ? 'now' : ''}"><th scope="row">${label}${now ? '<span class="row-now">Now</span>' : ''}${tag ? `<span class="row-tag">${tag}</span>` : ''}${chip}</th>${
         GRID_COLS.map((c, i) => {
           const hit = cell && cell.col === c;
-          return `<td class="${hit ? (cell.set ? 'set' : 'maybe') : ''}">${hit ? `<span class="cv">${gridValue(id)}</span><span class="vh">${cell.set ? ' placed here, ' : ' your current pick, '}</span>` : ''}<span class="cr">${ranges[i]}</span></td>`;
+          const inner = `${hit ? `<span class="cv">${gridValue(id)}</span><span class="vh">${cell.set ? ' placed here, ' : ' your current pick, '}</span>` : ''}<span class="cr">${ranges[i]}</span>`;
+          const body = can && gridInput(id, c)
+            ? `<button type="button" class="cellbtn" data-row="${id}" data-col="${c}" aria-pressed="${hit ? 'true' : 'false'}" aria-label="Put ${plain} ${gridValue(id)} in the ${DIR_LABEL[c]} column">${inner}</button>`
+            : inner;
+          return `<td class="${hit ? (cell.set ? 'set' : 'maybe') : ''}">${body}</td>`;
         }).join('')}</tr>`;
     }).join('')}</tbody></table>`;
   $('tttNote').innerHTML = grid.note;
@@ -1723,6 +1754,48 @@ $('btnRanges').addEventListener('click', () => {
 });
 $('stage').addEventListener('click', stageClick);
 $('stage').addEventListener('change', stageChange);
+
+/* Grid: click a square, or drag a value chip into a column */
+$('ttt').addEventListener('click', e => {
+  const b = e.target.closest('.cellbtn');
+  if (b) gridPick(b.dataset.row, b.dataset.col);
+});
+(function gridDrag() {
+  let drag = null;
+  function cellAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    return el && el.closest('#ttt .cellbtn');
+  }
+  function clearTarget() { document.querySelectorAll('#ttt td.drop-target').forEach(td => td.classList.remove('drop-target')); }
+  $('ttt').addEventListener('pointerdown', e => {
+    const chip = e.target.closest('.dragchip');
+    if (!chip) return;
+    e.preventDefault();
+    const ghost = document.createElement('div');
+    ghost.className = 'drag-ghost';
+    ghost.textContent = chip.textContent;
+    ghost.style.left = e.clientX + 'px'; ghost.style.top = e.clientY + 'px';
+    document.body.appendChild(ghost);
+    drag = { id: chip.dataset.drag, ghost, pointer: e.pointerId };
+    try { chip.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  document.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    drag.ghost.style.left = e.clientX + 'px'; drag.ghost.style.top = e.clientY + 'px';
+    clearTarget();
+    const b = cellAt(e.clientX, e.clientY);
+    if (b && b.dataset.row === drag.id) b.closest('td').classList.add('drop-target');
+  });
+  function end(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const b = cellAt(e.clientX, e.clientY);
+    const id = drag.id;
+    drag.ghost.remove(); drag = null; clearTarget();
+    if (b && b.dataset.row === id) gridPick(id, b.dataset.col);
+  }
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.pointer) { drag.ghost.remove(); drag = null; clearTarget(); } });
+})();
 
 const dlg = $('refDialog');
 $('btnRef').addEventListener('click', () => dlg.showModal());
